@@ -1,4 +1,5 @@
 import type { ModelRequestSample, TurnSample, TurnUsage } from "../mirador/api.ts";
+import { turnApiUsd } from "./pricing.ts";
 
 /** What each kind of token costs against an uncached input token. */
 export interface PriceRatio {
@@ -66,6 +67,16 @@ export const isMeasured = (turn: TurnSample): turn is MeasuredTurn => turn.token
 /** The context fell below half of the turn before's: the agent compacted it, or the user cleared it. */
 export const compacted = (before: TurnWithContext, turn: TurnWithContext) => turn.context.used < before.context.used / 2;
 
+/** True when consecutive turns in the same conversation crossed a profile or model switch (e.g. Claude -> Antigravity handoff). */
+export function switchedStream(
+  before: TurnSample & { profileId?: string | null },
+  turn: TurnSample & { profileId?: string | null },
+): boolean {
+  if ("profileId" in before && "profileId" in turn && before.profileId !== turn.profileId) return true;
+  if (before.model !== null && turn.model !== null && before.model !== turn.model) return true;
+  return false;
+}
+
 export const K = 1_000;
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
@@ -78,13 +89,15 @@ export const LARGE_WINDOW_COMPACTED_CONTEXT = 85 * K;
 export const LARGE_WINDOW_SIZE = 500 * K;
 
 /** Median post-compaction context observed across a profile's turns, or null when fewer than 2 compactions were seen. */
-export function observedCompactionTargetOf(turns: TurnSample[]): number | null {
+export function observedCompactionTargetOf(turns: (TurnSample & { profileId?: string | null })[]): number | null {
   const afters: number[] = [];
   for (const conversation of Map.groupBy(turns, ({ conversationId }) => conversationId).values()) {
     const withContext = conversation.filter(hasContext);
     for (let index = 1; index < withContext.length; index++) {
-      if (compacted(withContext[index - 1]!, withContext[index]!)) {
-        afters.push(withContext[index]!.context.used);
+      const before = withContext[index - 1]!;
+      const turn = withContext[index]!;
+      if (!switchedStream(before, turn) && compacted(before, turn)) {
+        afters.push(turn.context.used);
       }
     }
   }
@@ -110,6 +123,44 @@ export function turnCostDeltas(turns: TurnSample[]): (number | null)[] {
     last = costSoFar;
     return costSoFar.currency === "USD" ? delta : null;
   });
+}
+
+/**
+ * Per-turn USD cost for turns in one or more conversations: uses host-computed `costDelta` when present, else falls
+ * back to `costSoFar` diffs, and finally to estimated API pricing for non-free profiles.
+ */
+export function resolvedTurnUsdOf(
+  turns: (TurnSample & { costDelta?: { amount: number; currency: string } | null })[],
+  options: { oneHourWriteShare?: number; freeModel?: boolean } = {},
+): ({ amount: number; source: "reported" | "estimated" } | null)[] {
+  const result = new Array<{ amount: number; source: "reported" | "estimated" } | null>(turns.length).fill(null);
+  const byConv = new Map<string, number[]>();
+  for (let i = 0; i < turns.length; i++) {
+    const cid = turns[i]!.conversationId;
+    const list = byConv.get(cid);
+    if (list) list.push(i);
+    else byConv.set(cid, [i]);
+  }
+  for (const indices of byConv.values()) {
+    const convTurns = indices.map((i) => turns[i]!);
+    const fallbackDeltas = turnCostDeltas(convTurns);
+    for (let k = 0; k < indices.length; k++) {
+      const idx = indices[k]!;
+      const turn = convTurns[k]!;
+      let reportedDelta: number | null;
+      if ("costDelta" in turn && turn.costDelta !== undefined) {
+        reportedDelta = turn.costDelta && turn.costDelta.currency === "USD" ? turn.costDelta.amount : null;
+      } else {
+        reportedDelta = fallbackDeltas[k] ?? null;
+      }
+      result[idx] = turnApiUsd(turn, {
+        reportedDelta,
+        oneHourWriteShare: options.oneHourWriteShare,
+        freeModel: options.freeModel,
+      });
+    }
+  }
+  return result;
 }
 
 /** Sum of reported USD cost deltas across turns grouped by conversation; null when no turn reported USD. */

@@ -242,13 +242,19 @@ function windowName(w: QuotaWindowPace) {
   return w.group ? `${w.group} ${base}` : base;
 }
 
+export function formatPaceRate(rate: number): string {
+  if (rate >= 10) return `${Math.round(rate)}%/hr`;
+  if (rate >= 0.05) return `${rate.toFixed(1)}%/hr`;
+  return "<0.1%/hr";
+}
+
 function planPaceFinding(rule: PlanPace): Finding {
   const urgent = rule.urgent!;
-  const rate = Math.round(urgent.percentPerHour ?? 0);
+  const rate = formatPaceRate(urgent.percentPerHour ?? 0);
   const used = Math.round(urgent.usedPercent);
   const eta = durationWords(urgent.msToLimit ?? 0);
   const ahead = urgent.msToReset !== null && urgent.msToLimit !== null ? `, ${durationWords(Math.max(0, urgent.msToReset - urgent.msToLimit))} before it resets` : "";
-  const report = `At about ${rate}%/hr, this profile's ${windowName(urgent)} limit (${used}% used) is projected to hit 100% in ${eta}${ahead}. Compacting heavy conversations or switching to a lighter model stretches what's left.`;
+  const report = `At about ${rate}, this profile's ${windowName(urgent)} limit (${used}% used) is projected to hit 100% in ${eta}${ahead}. Compacting heavy conversations or switching to a lighter model stretches what's left.`;
   return {
     kind: "plan-pace",
     severity: used >= 80 || (urgent.msToLimit ?? Infinity) < 30 * MINUTE ? "danger" : "warn",
@@ -333,7 +339,7 @@ function cacheBurstQuiet(rule: CacheBurstMisses) {
 function planPaceQuiet(rule: PlanPace) {
   const summary = rule.windows
     .map((w) => {
-      const rate = w.percentPerHour !== null ? ` (~${Math.round(w.percentPerHour)}%/hr)` : "";
+      const rate = w.percentPerHour !== null ? ` (~${formatPaceRate(w.percentPerHour)})` : "";
       const reset = w.msToReset !== null ? `, resets in ${durationWords(w.msToReset)}` : "";
       return `${windowName(w)} at ${Math.round(w.usedPercent)}%${rate}${reset}`;
     })

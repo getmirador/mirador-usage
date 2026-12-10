@@ -62,6 +62,7 @@ function paceOfWindow(window: PlanQuotaWindowKind, group: string | undefined, sa
   const latest = sorted.at(-1);
   if (!latest) return null;
   if (latest.resetsAt !== null && latest.resetsAt <= now) return null;
+  if (latest.resetsAt === null && now - latest.at > STALE_AFTER[window]) return null;
 
   const cycle = currentCycleOf(sorted);
   const lookback = window === "five-hour" ? FIVE_HOUR_LOOKBACK : SEVEN_DAY_LOOKBACK;

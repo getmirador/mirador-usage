@@ -57,6 +57,26 @@ describe("heavy context", () => {
     expect(heavyContextOf([bloated1M], 0, { profileTurns: observedHistory, freeModel: true })).toMatchObject({ freeModel: true, found: false });
   });
 
+  test("does not mistake Claude -> Antigravity profile/model handoffs for compactions", () => {
+    const handoffs = [
+      turn({ conversationId: "c1", endedAt: 1, context: 260 * K, windowSize: 1_000 * K, model: "claude-opus-5-5" }),
+      turn({ conversationId: "c1", endedAt: 2, context: 55 * K, windowSize: 1_000 * K, model: "gemini-4-neon" }),
+      turn({ conversationId: "c2", endedAt: 3, context: 280 * K, windowSize: 1_000 * K, model: "claude-opus-5-5" }),
+      turn({ conversationId: "c2", endedAt: 4, context: 58 * K, windowSize: 1_000 * K, model: "gemini-4-neon" }),
+    ];
+    const target = turn({
+      conversationId: "target",
+      endedAt: 5,
+      context: 250 * K,
+      windowSize: 1_000 * K,
+      model: "gemini-4-neon",
+      tokens: { cachedReadTokens: 10_000 * K, outputTokens: 20 * K },
+    });
+    const rule = heavyContextOf([target], 0, { profileTurns: handoffs });
+    expect(rule).toMatchObject({ missing: null, targetContext: 85 * K, threshold: 170 * K, found: true });
+    expect(rule.missing === null && rule.usdSaved).toBeGreaterThan(0);
+  });
+
   test("weighs the reads at the turn's model's price", () => {
     const onOpus = turn({ endedAt: MINUTE, context: 150 * K, model: "claude-opus-5-5", tokens: { inputTokens: 1 * K, outputTokens: 20 * K, cachedReadTokens: 4_500 * K, cachedWriteTokens: 150 * K } });
     expect(heavyContextOf([onOpus])).toMatchObject({

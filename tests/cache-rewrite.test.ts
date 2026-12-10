@@ -43,6 +43,10 @@ describe("cache written again after breaks", () => {
     expect(cacheRewritesOf([working("c1", 0), afterBreak("c1", 0, 9, { written: 230 * K, context: 230 * K })])).toMatchObject({ rewrites: 1 });
     expect(cacheRewritesOf([working("c1", 0), afterBreak("c1", 0, 9, { written: 200 * K, context: 300 * K })])).toMatchObject({ rewrites: 0 });
     expect(cacheRewritesOf([working("c1", 0), afterBreak("c1", 0, 9, { written: 150 * K, context: 30 * K })])).toMatchObject({ rewrites: 0 });
+    // Mid-turn compaction shrinks context (150K -> 105K) without crossing <50% threshold
+    expect(cacheRewritesOf([working("c1", 0), afterBreak("c1", 0, 20, { written: 200 * K, context: 105 * K })])).toMatchObject({ rewrites: 0 });
+    // Model switch after a break is a fresh model cache, not expiry
+    expect(cacheRewritesOf([{ ...working("c1", 0), model: "claude-opus-5-5" }, { ...afterBreak("c1", 0, 20), model: "gemini-4-neon" }])).toMatchObject({ rewrites: 0 });
   });
 
   test("pairs each turn with the one before it in its own conversation", () => {

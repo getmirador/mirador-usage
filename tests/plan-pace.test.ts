@@ -58,4 +58,19 @@ describe("plan-limit pace forecasting", () => {
       expect(res.found).toBe(true);
     }
   });
+
+  test("drops stale null-reset quota windows while keeping active ones", () => {
+    const now = 10 * 24 * HOUR;
+    const pace = planPaceOf(
+      [
+        { window: "five-hour", group: "Claude and GPT models", usedPercent: 0, resetsAt: null, at: now - 3 * 24 * HOUR },
+        { window: "seven-day", group: "Claude and GPT models", usedPercent: 0, resetsAt: null, at: now - 3 * 24 * HOUR },
+        { window: "seven-day", group: "Gemini Models", usedPercent: 76, resetsAt: now + 2 * 24 * HOUR, at: now - HOUR },
+      ],
+      now,
+    );
+    expect(pace.missing).toBeNull();
+    if (pace.missing !== null) return;
+    expect(pace.windows.map((w) => `${w.group}:${w.window}`)).toEqual(["Gemini Models:seven-day"]);
+  });
 });

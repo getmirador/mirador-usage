@@ -7,7 +7,8 @@ import {
   MINUTE,
   missingContextOf,
   priceRatioOf,
-  reportedUsdOf,
+  resolvedTurnUsdOf,
+  switchedStream,
   weightedTokens,
   type Missing,
   type TurnWithContext,
@@ -59,7 +60,16 @@ export function cacheRewritesOf(turns: TurnSample[], oneHourWriteShare = 0, opti
   const roomRewrites = rewritten.filter(({ inRoom }) => inRoom).length;
   const implicitHits = rewritten.filter(({ implicit }) => implicit).length;
   const mode: "explicit" | "implicit" = !hasExplicitWrites || (rewritten.length > 0 && implicitHits > rewritten.length / 2) ? "implicit" : "explicit";
-  const usdTotal = reportedUsdOf(turns);
+  const resolved = resolvedTurnUsdOf(turns, { oneHourWriteShare, freeModel });
+  let usdSum = 0;
+  let sawUsd = false;
+  for (const entry of resolved) {
+    if (entry !== null) {
+      usdSum += entry.amount;
+      sawUsd = true;
+    }
+  }
+  const usdTotal = sawUsd ? usdSum : null;
   const usdWasted = usdTotal !== null && weighted > 0 ? usdTotal * (wasted / weighted) : null;
 
   return {
@@ -78,7 +88,10 @@ export function cacheRewritesOf(turns: TurnSample[], oneHourWriteShare = 0, opti
 /** The tokens of the context before that the turn rewrote or re-sent uncached after a break; null when it didn't. */
 function rewrittenAfterBreak(before: TurnSample, turn: TurnSample, oneHourWriteShare: number) {
   if (!hasContext(before) || !isMeasured(turn) || turn.startedAt === null) return null;
+  if (switchedStream(before, turn)) return null;
   if (turn.startedAt - before.endedAt < BREAK || before.context.used < LARGE_CONTEXT || compacted(before, turn)) return null;
+  // Mid-turn compaction shrinks context below before.context.used and writes a fresh compacted prefix; not a cache expiry.
+  if (turn.context.used < before.context.used * 0.9) return null;
   const growth = Math.max(0, grownBy(before, turn));
   const ratio = priceRatioOf(turn.model, oneHourWriteShare);
   const inRoom = turn.conversationKind === "room";

@@ -11,7 +11,8 @@ import { findingsOf, profileAdviceOf, type Finding } from "./advice.ts";
 import { heavyContextOf } from "./heavy-context.ts";
 import type { InspectViewData } from "./inspect.ts";
 import { planPaceOf, type QuotaWindowPace } from "./plan-pace.ts";
-import { DAY, HOUR, oneHourWriteShareOf, promptTokens, weightedTokens } from "./turns.ts";
+import { mergeUsdSource, turnApiUsd, type UsdSource } from "./pricing.ts";
+import { DAY, HOUR, hasContext, oneHourWriteShareOf, turnCostDeltas, weightedTokens } from "./turns.ts";
 
 export type WindowTab = "overview" | "insights" | "conversation";
 export type PeriodKey = "24h" | "7d" | "14d" | "30d";
@@ -49,6 +50,7 @@ export interface BreakdownRow {
   toolCalls: number;
   weightedTokens: number;
   reportedUsd: number | null;
+  usdSource: UsdSource | null;
   cacheHitPercent: number | null;
   sharePercent: number;
   freeModel?: boolean;
@@ -83,6 +85,7 @@ export interface WindowConversationRow {
   cacheHitPercent: number | null;
   weightedTokens: number;
   reportedUsd: number | null;
+  usdSource: UsdSource | null;
   heavyFinding: string | null;
   freeModel: boolean;
 }
@@ -102,6 +105,7 @@ export interface UsageWindowState {
     toolCalls: number;
     weightedTokens: number;
     reportedUsd: number | null;
+    usdSource: UsdSource | null;
     inputTokens: number;
     cachedReadTokens: number;
     cachedWriteTokens: number;
@@ -184,16 +188,14 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   const { overview, tab, period, workspaceFilter, profileFilter, compareStats, now, profileRequestsByProfile } = input;
   const profileByKey = new Map<string, UsageProfileOverview>(overview.profiles.map((p) => [profileKey(p.id), p]));
   const workspaceNameById = new Map(overview.workspaces.map((w) => [w.id, w.name]));
+  for (const conv of overview.conversations) {
+    if (!workspaceNameById.has(conv.workspaceId)) workspaceNameById.set(conv.workspaceId, conv.workspaceName);
+  }
 
   const periodSince = now - PERIOD_MS[period];
   const matchesFilters = (workspaceId: string, profileId: string | null) =>
     (workspaceFilter === "all" || workspaceId === workspaceFilter) && (profileFilter === "all" || profileKey(profileId) === profileFilter);
 
-  const filteredTurns = overview.turns.filter((t) => t.endedAt >= periodSince && matchesFilters(t.workspaceId, t.profileId));
-  const activeConvIds = new Set(filteredTurns.map((t) => t.conversationId));
-  const filteredConversations = overview.conversations.filter(
-    (c) => (c.lastActivityAt >= periodSince || activeConvIds.has(c.id)) && matchesFilters(c.workspaceId, c.profileId),
-  );
   const convById = new Map<string, UsageConversationSummary>(overview.conversations.map((c) => [c.id, c]));
 
   // One-hour write shares from cached Claude requests per profile
@@ -202,6 +204,39 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     oneHourShareByProfile.set(key, oneHourWriteShareOf(reqs));
   }
 
+  // Resolve exact per-turn USD (host costDelta -> fallback costSoFar diff -> estimated API price) across all turns
+  const usdByTurn = new Map<OverviewTurnSample, { amount: number; source: "reported" | "estimated" } | null>();
+  for (const convTurns of Map.groupBy(overview.turns, (t) => t.conversationId).values()) {
+    const fallbackDeltas = turnCostDeltas(convTurns);
+    for (let i = 0; i < convTurns.length; i++) {
+      const turn = convTurns[i]!;
+      const pKey = profileKey(turn.profileId);
+      const prof = profileByKey.get(pKey);
+      const share1h = oneHourShareByProfile.get(pKey) ?? 0;
+      const reportedDelta =
+        "costDelta" in turn && turn.costDelta !== undefined
+          ? turn.costDelta && turn.costDelta.currency === "USD"
+            ? turn.costDelta.amount
+            : null
+          : (fallbackDeltas[i] ?? null);
+      usdByTurn.set(
+        turn,
+        turnApiUsd(turn, {
+          reportedDelta,
+          oneHourWriteShare: share1h,
+          freeModel: prof?.freeModel === true,
+        }),
+      );
+    }
+  }
+
+  const filteredTurns = overview.turns.filter((t) => t.endedAt >= periodSince && matchesFilters(t.workspaceId, t.profileId));
+  const turnsByConv = Map.groupBy(filteredTurns, (t) => t.conversationId);
+  const filteredConversations = [...turnsByConv.keys()].flatMap((id) => {
+    const conv = convById.get(id);
+    return conv ? [conv] : [];
+  });
+
   // Totals & breakdowns
   let totalIn = 0;
   let totalRead = 0;
@@ -209,6 +244,8 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   let totalOut = 0;
   let totalWeighted = 0;
   let totalToolCalls = 0;
+  let totalUsd = 0;
+  let totalUsdSource: UsdSource | null = null;
 
   type Accum = {
     label: string;
@@ -220,7 +257,7 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     write: number;
     weighted: number;
     usd: number;
-    sawUsd: boolean;
+    usdSource: UsdSource | null;
     freeModel?: boolean;
     keepCacheWarm?: boolean;
   };
@@ -233,7 +270,7 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     write: 0,
     weighted: 0,
     usd: 0,
-    sawUsd: false,
+    usdSource: null,
     ...extra,
   });
 
@@ -250,8 +287,20 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     byDayAcc.set(key, { turns: 0, toolCalls: 0, weighted: 0, usd: 0, input: 0, read: 0, write: 0 });
   }
 
-  const turnsByConv = Map.groupBy(filteredTurns, (t) => t.conversationId);
-  const convWeighted = new Map<string, number>();
+  type ConvAccum = {
+    turns: number;
+    toolCalls: number;
+    input: number;
+    read: number;
+    write: number;
+    weighted: number;
+    usd: number;
+    usdSource: UsdSource | null;
+    lastActivityAt: number;
+    lastProfileId: string | null;
+    lastContext: { used: number; size: number } | null;
+  };
+  const convAccMap = new Map<string, ConvAccum>();
 
   for (const turn of filteredTurns) {
     const pKey = profileKey(turn.profileId);
@@ -263,6 +312,7 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     const tOut = turn.tokens?.outputTokens ?? 0;
     const w = turn.tokens ? weightedTokens(turn.tokens, turn.model, share1h) : 0;
     const tc = turn.toolCalls ?? 0;
+    const usdEntry = usdByTurn.get(turn) ?? null;
 
     totalIn += tIn;
     totalRead += tRead;
@@ -270,7 +320,40 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     totalOut += tOut;
     totalWeighted += w;
     totalToolCalls += tc;
-    convWeighted.set(turn.conversationId, (convWeighted.get(turn.conversationId) ?? 0) + w);
+    if (usdEntry) {
+      totalUsd += usdEntry.amount;
+      totalUsdSource = mergeUsdSource(totalUsdSource, usdEntry.source);
+    }
+
+    const cAcc = convAccMap.get(turn.conversationId) ?? {
+      turns: 0,
+      toolCalls: 0,
+      input: 0,
+      read: 0,
+      write: 0,
+      weighted: 0,
+      usd: 0,
+      usdSource: null,
+      lastActivityAt: turn.endedAt,
+      lastProfileId: turn.profileId,
+      lastContext: null,
+    };
+    cAcc.turns += 1;
+    cAcc.toolCalls += tc;
+    cAcc.input += tIn;
+    cAcc.read += tRead;
+    cAcc.write += tWrite;
+    cAcc.weighted += w;
+    if (usdEntry) {
+      cAcc.usd += usdEntry.amount;
+      cAcc.usdSource = mergeUsdSource(cAcc.usdSource, usdEntry.source);
+    }
+    if (turn.endedAt >= cAcc.lastActivityAt) {
+      cAcc.lastActivityAt = turn.endedAt;
+      cAcc.lastProfileId = turn.profileId;
+    }
+    if (hasContext(turn)) cAcc.lastContext = turn.context;
+    convAccMap.set(turn.conversationId, cAcc);
 
     const addTo = <K>(map: Map<K, Accum>, key: K, init: () => Accum) => {
       const acc = map.get(key) ?? init();
@@ -280,6 +363,10 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
       acc.read += tRead;
       acc.write += tWrite;
       acc.weighted += w;
+      if (usdEntry) {
+        acc.usd += usdEntry.amount;
+        acc.usdSource = mergeUsdSource(acc.usdSource, usdEntry.source);
+      }
       map.set(key, acc);
     };
 
@@ -296,67 +383,35 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     day.turns += 1;
     day.toolCalls += tc;
     day.weighted += w;
+    if (usdEntry) day.usd += usdEntry.amount;
     day.input += tIn;
     day.read += tRead;
     day.write += tWrite;
     byDayAcc.set(dKey, day);
   }
 
-  // Attribute conversation-level reported USD accurately (using Mirador's boundary-exact period cost)
-  let totalUsd = 0;
-  let sawAnyUsd = false;
-  for (const conv of filteredConversations) {
-    if (!conv.reportedCost || conv.reportedCost.currency !== "USD") continue;
-    const amount = conv.reportedCost.amount;
-    totalUsd += amount;
-    sawAnyUsd = true;
-
-    const pAcc = byProfileAcc.get(profileKey(conv.profileId));
-    if (pAcc) {
-      pAcc.usd += amount;
-      pAcc.sawUsd = true;
-    }
-    const wAcc = byWorkspaceAcc.get(conv.workspaceId);
-    if (wAcc) {
-      wAcc.usd += amount;
-      wAcc.sawUsd = true;
-    }
-    const kAcc = byKindAcc.get(conv.kind);
-    if (kAcc) {
-      kAcc.usd += amount;
-      kAcc.sawUsd = true;
-    }
-
-    // Spread conversation USD onto days proportional to weighted tokens of its turns
-    const cTurns = turnsByConv.get(conv.id) ?? [];
-    const cWeighted = convWeighted.get(conv.id) ?? 0;
-    if (cWeighted > 0) {
-      const pKey = profileKey(conv.profileId);
-      const share1h = oneHourShareByProfile.get(pKey) ?? 0;
-      for (const turn of cTurns) {
-        if (!turn.tokens) continue;
-        const d = byDayAcc.get(localDateKey(turn.endedAt));
-        if (d) d.usd += amount * (weightedTokens(turn.tokens, turn.model, share1h) / cWeighted);
-      }
-    }
-  }
-
-  const toRows = (map: Map<string, Accum>): BreakdownRow[] =>
-    [...map.entries()]
-      .map(([key, acc]) => ({
-        key,
-        label: acc.label,
-        sublabel: acc.sublabel,
-        turns: acc.turns,
-        toolCalls: acc.toolCalls,
-        weightedTokens: acc.weighted,
-        reportedUsd: acc.sawUsd ? acc.usd : null,
-        cacheHitPercent: cacheHitOf(acc.input, acc.read, acc.write),
-        sharePercent: totalWeighted > 0 ? Math.round((acc.weighted / totalWeighted) * 1000) / 10 : 0,
-        freeModel: acc.freeModel,
-        keepCacheWarm: acc.keepCacheWarm,
-      }))
-      .toSorted((a, b) => b.weightedTokens - a.weightedTokens);
+  const toRows = (map: Map<string, Accum>): BreakdownRow[] => {
+    const rows = [...map.entries()].map(([key, acc]) => ({
+      key,
+      label: acc.label,
+      sublabel: acc.sublabel,
+      turns: acc.turns,
+      toolCalls: acc.toolCalls,
+      weightedTokens: acc.weighted,
+      reportedUsd: acc.usdSource !== null ? acc.usd : null,
+      usdSource: acc.usdSource,
+      cacheHitPercent: cacheHitOf(acc.input, acc.read, acc.write),
+      sharePercent: totalWeighted > 0 ? Math.round((acc.weighted / totalWeighted) * 1000) / 10 : 0,
+      freeModel: acc.freeModel,
+      keepCacheWarm: acc.keepCacheWarm,
+    }));
+    const allHaveUsd = rows.length > 0 && rows.every((r) => r.reportedUsd !== null);
+    return rows.toSorted((a, b) =>
+      allHaveUsd
+        ? (b.reportedUsd! - a.reportedUsd!) || (b.weightedTokens - a.weightedTokens)
+        : b.weightedTokens - a.weightedTokens,
+    );
+  };
 
   // Worth a look cards & plan limits across profiles (using last 7 days of turns per profile)
   const sevenDaysAgo = now - 7 * DAY;
@@ -417,19 +472,23 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   for (const conv of filteredConversations) {
     const cTurns = turnsByConv.get(conv.id) ?? [];
     if (cTurns.length === 0) continue;
-    const pKey = profileKey(conv.profileId);
+    const cAcc = convAccMap.get(conv.id);
+    const activeProfileId = cAcc ? cAcc.lastProfileId : conv.profileId;
+    const pKey = profileKey(activeProfileId);
+    const prof = profileByKey.get(pKey);
     const share1h = oneHourShareByProfile.get(pKey) ?? 0;
-    const hc = heavyContextOf(cTurns, share1h, { profileTurns: turnsByProfile7d.get(pKey) ?? [], freeModel: conv.freeModel });
+    const freeModel = prof ? prof.freeModel : conv.freeModel;
+    const hc = heavyContextOf(cTurns, share1h, { profileTurns: turnsByProfile7d.get(pKey) ?? [], freeModel });
     if (hc.missing === null && hc.found) {
       const [finding] = findingsOf({ heavyContext: hc, cacheRewrites: { missing: "turns" } });
       if (finding) {
         heavyByConv.set(conv.id, finding);
-        if (conv.lastActivityAt >= recentCutoff) {
+        if (conv.profileId === activeProfileId && (cAcc?.lastActivityAt ?? conv.lastActivityAt) >= recentCutoff) {
           worthALook.push({
             id: `conv:${conv.id}:heavy-context`,
-            profileId: conv.profileId,
-            profileName: conv.profileName ?? conv.agent,
-            agent: conv.agent,
+            profileId: activeProfileId,
+            profileName: prof?.name ?? conv.profileName ?? conv.agent,
+            agent: prof?.agent ?? conv.agent,
             conversationId: conv.id,
             conversationTitle: conv.title,
             finding,
@@ -442,34 +501,42 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   const severityRank = { danger: 3, warn: 2, info: 1 };
   worthALook.sort((a, b) => severityRank[b.finding.severity] - severityRank[a.finding.severity] || b.finding.share - a.finding.share);
 
-  const conversations: WindowConversationRow[] = filteredConversations
-    .map((c) => {
-      const p = promptTokens(c.tokens);
-      const hit = p > 0 ? Math.round((c.tokens.cachedReadTokens / p) * 1000) / 10 : null;
-      const ctxPct = c.context && c.context.size > 0 ? Math.round((c.context.used / c.context.size) * 100) : null;
-      return {
-        id: c.id,
-        title: c.title,
-        workspaceId: c.workspaceId,
-        workspaceName: c.workspaceName,
-        profileId: c.profileId,
-        profileName: c.profileName ?? c.agent,
-        agent: c.agent,
-        kind: c.kind,
-        lastActivityAt: c.lastActivityAt,
-        turns: c.turns,
-        toolCalls: c.toolCalls,
-        contextUsed: c.context?.used ?? null,
-        contextSize: c.context?.size ?? null,
-        contextPercent: ctxPct,
-        cacheHitPercent: hit,
-        weightedTokens: convWeighted.get(c.id) ?? 0,
-        reportedUsd: c.reportedCost?.currency === "USD" ? c.reportedCost.amount : null,
-        heavyFinding: heavyByConv.get(c.id)?.title ?? null,
-        freeModel: c.freeModel,
-      };
-    })
-    .toSorted((a, b) => b.weightedTokens - a.weightedTokens);
+  const rawConversations: WindowConversationRow[] = filteredConversations.map((c) => {
+    const cAcc = convAccMap.get(c.id)!;
+    const activeProfileId = cAcc.lastProfileId;
+    const prof = profileByKey.get(profileKey(activeProfileId));
+    const hit = cacheHitOf(cAcc.input, cAcc.read, cAcc.write);
+    const ctx = cAcc.lastContext ?? c.context;
+    const ctxPct = ctx && ctx.size > 0 ? Math.round((ctx.used / ctx.size) * 100) : null;
+    return {
+      id: c.id,
+      title: c.title,
+      workspaceId: c.workspaceId,
+      workspaceName: workspaceNameById.get(c.workspaceId) ?? c.workspaceName,
+      profileId: activeProfileId,
+      profileName: prof?.name ?? c.profileName ?? c.agent,
+      agent: prof?.agent ?? c.agent,
+      kind: c.kind,
+      lastActivityAt: cAcc.lastActivityAt,
+      turns: cAcc.turns,
+      toolCalls: cAcc.toolCalls,
+      contextUsed: ctx?.used ?? null,
+      contextSize: ctx?.size ?? null,
+      contextPercent: ctxPct,
+      cacheHitPercent: hit,
+      weightedTokens: cAcc.weighted,
+      reportedUsd: cAcc.usdSource !== null ? cAcc.usd : null,
+      usdSource: cAcc.usdSource,
+      heavyFinding: heavyByConv.get(c.id)?.title ?? null,
+      freeModel: prof ? prof.freeModel : c.freeModel,
+    };
+  });
+  const allConvsHaveUsd = rawConversations.length > 0 && rawConversations.every((c) => c.reportedUsd !== null);
+  const conversations = rawConversations.toSorted((a, b) =>
+    allConvsHaveUsd
+      ? (b.reportedUsd! - a.reportedUsd!) || (b.weightedTokens - a.weightedTokens)
+      : b.weightedTokens - a.weightedTokens,
+  );
 
   const daily: DaySeriesPoint[] = [...byDayAcc.entries()]
     .toSorted((a, b) => a[0].localeCompare(b[0]))
@@ -503,7 +570,8 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
       turns: filteredTurns.length,
       toolCalls: totalToolCalls,
       weightedTokens: totalWeighted,
-      reportedUsd: sawAnyUsd ? totalUsd : null,
+      reportedUsd: totalUsdSource !== null ? totalUsd : null,
+      usdSource: totalUsdSource,
       inputTokens: totalIn,
       cachedReadTokens: totalRead,
       cachedWriteTokens: totalWrite,

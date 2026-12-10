@@ -190,6 +190,7 @@ export interface UsageProfileOverview {
 export interface OverviewTurnSample extends TurnSample {
   profileId: string | null;
   workspaceId: string;
+  costDelta?: { amount: number; currency: string } | null;
 }
 
 export interface UsageOverview {

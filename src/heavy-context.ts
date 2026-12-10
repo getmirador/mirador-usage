@@ -10,7 +10,7 @@ import {
   observedCompactionTargetOf,
   priceRatioOf,
   promptTokens,
-  turnCostDeltas,
+  resolvedTurnUsdOf,
   weightedTokens,
   type MeasuredTurn,
   type Missing,
@@ -69,8 +69,8 @@ export function heavyContextOf(turns: TurnSample[], oneHourWriteShare = 0, optio
   const threshold = heavyThresholdFor(targetContext);
   const freeModel = options.freeModel === true;
 
-  const costDeltas = turnCostDeltas(turns);
-  const deltaByTurn = new Map<TurnSample, number | null>(turns.map((turn, index) => [turn, costDeltas[index] ?? null]));
+  const resolvedUsd = resolvedTurnUsdOf(turns, { oneHourWriteShare, freeModel });
+  const deltaByTurn = new Map<TurnSample, number | null>(turns.map((turn, index) => [turn, resolvedUsd[index]?.amount ?? null]));
 
   const lastCompaction = withContext.findLastIndex((turn, index) => index > 0 && compacted(withContext[index - 1]!, turn));
   const sinceCompaction = withContext.slice(lastCompaction + 1).map((turn, index) => ({ turn, before: withContext[lastCompaction + index] }));

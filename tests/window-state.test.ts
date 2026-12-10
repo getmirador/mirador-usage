@@ -121,8 +121,15 @@ describe("Usage window state builder", () => {
     });
 
     expect(state.totals.conversations).toBe(2);
-    expect(state.totals.reportedUsd).toBe(2.5);
+    // $2.50 reported (Claude) + $0.87 estimated API value (Gemini 4 Neon)
+    expect(state.totals.reportedUsd).toBeCloseTo(3.37, 2);
+    expect(state.totals.usdSource).toBe("mixed");
     expect(state.byProfile).toHaveLength(2);
+    expect(state.byProfile.find((p) => p.key === "p1")).toMatchObject({ reportedUsd: 2.5, usdSource: "reported" });
+    const agProfile = state.byProfile.find((p) => p.key === "p2")!;
+    expect(agProfile.reportedUsd).toBeCloseTo(0.87, 2);
+    expect(agProfile.usdSource).toBe("estimated");
+    expect(state.byModel.find((m) => m.key === "gemini-4-neon")?.reportedUsd).toBeCloseTo(0.87, 2);
     expect(state.byWorkspace).toHaveLength(2);
     expect(state.byKind.map((k) => k.key).sort()).toEqual(["normal", "room"]);
     expect(state.planLimits).toHaveLength(1);
@@ -131,5 +138,106 @@ describe("Usage window state builder", () => {
     expect(state.worthALook.map((w) => w.finding.kind)).toContain("plan-pace");
     expect(state.worthALook.map((w) => w.finding.kind)).toContain("heavy-context");
     expect(state.conversations[0]!.heavyFinding).toContain("Heavy context");
+  });
+
+  test("attributes 24h USD strictly to in-period turns and isolates switched-profile turns per profile filter", () => {
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const oldTurn = {
+      ...turn({
+        conversationId: "c1",
+        endedAt: now - 3 * 24 * HOUR,
+        context: 100 * K,
+        model: "claude-opus-5-5",
+        tokens: { cachedReadTokens: 1_000 * K, outputTokens: 10 * K },
+        costSoFar: { amount: 10.0, currency: "USD" },
+      }),
+      profileId: "p1",
+      workspaceId: "w-brought",
+      costDelta: { amount: 10.0, currency: "USD" },
+    };
+    const recentClaudeTurn = {
+      ...turn({
+        conversationId: "c1",
+        endedAt: now - 2 * HOUR,
+        context: 120 * K,
+        model: "claude-opus-5-5",
+        tokens: { cachedReadTokens: 500 * K, outputTokens: 5 * K },
+        costSoFar: { amount: 11.2, currency: "USD" },
+      }),
+      profileId: "p1",
+      workspaceId: "w-brought",
+      costDelta: { amount: 1.2, currency: "USD" },
+    };
+    // Conversation c1 later switched to p2 (Antigravity)
+    const recentAgTurn = {
+      ...turn({
+        conversationId: "c1",
+        endedAt: now - HOUR,
+        context: 60 * K,
+        model: "gemini-4-neon",
+        tokens: { inputTokens: 100 * K, cachedReadTokens: 400 * K, outputTokens: 10 * K },
+      }),
+      profileId: "p2",
+      workspaceId: "w-brought",
+      costDelta: null,
+    };
+
+    const overview: UsageOverview = {
+      since: now - 7 * 24 * HOUR,
+      // Deliberately omit w-brought from overview.workspaces to verify fallback from conversation metadata
+      workspaces: [],
+      profiles: [
+        { id: "p1", name: "Claude Personal", agent: "claude", keepCacheWarm: false, freeModel: false, currentPlanLimits: [], planLimitSamples: [] },
+        { id: "p2", name: "Antigravity", agent: "antigravity", keepCacheWarm: false, freeModel: false, currentPlanLimits: [], planLimitSamples: [] },
+      ],
+      conversations: [
+        {
+          id: "c1",
+          title: "Switched chat",
+          workspaceId: "w-brought",
+          workspaceName: "radiance · home-server",
+          profileId: "p2",
+          profileName: "Antigravity",
+          agent: "antigravity",
+          kind: "normal",
+          lastActivityAt: recentAgTurn.endedAt,
+          turns: 3,
+          toolCalls: 0,
+          context: { used: 60 * K, size: 1_000 * K },
+          tokens: { inputTokens: 100 * K, cachedReadTokens: 1_900 * K, cachedWriteTokens: 0, outputTokens: 25 * K },
+          reportedCost: { amount: 11.2, currency: "USD" },
+          keepCacheWarm: false,
+          freeModel: false,
+        },
+      ],
+      turns: [oldTurn, recentClaudeTurn, recentAgTurn],
+    };
+
+    const baseInput = {
+      overview,
+      tab: "overview" as const,
+      period: "24h" as const,
+      workspaceFilter: "all",
+      compareStats: false,
+      now,
+      profileRequestsByProfile: new Map(),
+      loadingRequests: false,
+      stats: { loading: false, error: null, report: null, selectedTool: null, toolLoading: false, toolError: null, toolReport: null },
+      conversation: { id: null, loading: false, error: null, detail: null },
+    };
+
+    // Filtering by p1 (Claude Personal) on 24h: only $1.20 from recentClaudeTurn (not $10 oldTurn, not p2's turn)
+    const claudeState = buildUsageWindowState({ ...baseInput, profileFilter: "p1" });
+    expect(claudeState.totals.turns).toBe(1);
+    expect(claudeState.totals.conversations).toBe(1);
+    expect(claudeState.totals.reportedUsd).toBeCloseTo(1.2, 6);
+    expect(claudeState.totals.usdSource).toBe("reported");
+    expect(claudeState.byWorkspace[0]!.label).toBe("radiance · home-server");
+
+    // Filtering by p2 (Antigravity) on 24h: only estimated Gemini API price ($0.30 + $0.06 + $0.15 = $0.51), zero Claude USD!
+    const agState = buildUsageWindowState({ ...baseInput, profileFilter: "p2" });
+    expect(agState.totals.turns).toBe(1);
+    expect(agState.totals.reportedUsd).toBeCloseTo(0.51, 6);
+    expect(agState.totals.usdSource).toBe("estimated");
   });
 });

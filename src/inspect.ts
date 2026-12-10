@@ -1,7 +1,8 @@
 import type { ConversationSpend, ConversationUsageDetail } from "../mirador/api.ts";
 import { findingsOf, type Advice, type Finding } from "./advice.ts";
 import { cacheLifetimeOf } from "./cache-lifetime.ts";
-import { compacted, hasContext, oneHourWriteShareOf, promptTokens, turnCostDeltas, weightedTokens } from "./turns.ts";
+import { mergeUsdSource, type UsdSource } from "./pricing.ts";
+import { compacted, hasContext, oneHourWriteShareOf, promptTokens, resolvedTurnUsdOf, switchedStream, weightedTokens } from "./turns.ts";
 
 export interface InspectTurnRow {
   index: number;
@@ -65,8 +66,9 @@ export interface InspectViewData {
     weightedTokens: number;
     cacheHitPercent: number | null;
     reportedUsd: number | null;
+    usdSource: UsdSource | null;
     realSpendUsd: number | null;
-    realSpendSource: "gateway" | "reported" | null;
+    realSpendSource: "gateway" | "reported" | "estimated" | "mixed" | null;
     contextUsed: number | null;
     contextSize: number | null;
     compactions: number;
@@ -97,7 +99,7 @@ function spendUsdOf(spend: ConversationSpend | null): number | null {
 
 export function inspectDataOf(detail: ConversationUsageDetail, advice: Advice | null, now: number): InspectViewData {
   const oneHourWriteShare = oneHourWriteShareOf(detail.requests);
-  const costDeltas = turnCostDeltas(detail.turns);
+  const resolvedUsd = resolvedTurnUsdOf(detail.turns, { oneHourWriteShare, freeModel: detail.freeModel });
 
   let totalIn = 0;
   let totalRead = 0;
@@ -107,7 +109,7 @@ export function inspectDataOf(detail: ConversationUsageDetail, advice: Advice | 
   let totalTools = 0;
   let compactions = 0;
   let reportedUsdSum = 0;
-  let sawReportedUsd = false;
+  let usdSource: UsdSource | null = null;
 
   const toolTotals = new Map<string, { tool: string; kind: string; calls: number; failed: number; outputChars: number; durationMs: number }>();
   const turnRows: InspectTurnRow[] = [];
@@ -116,7 +118,9 @@ export function inspectDataOf(detail: ConversationUsageDetail, advice: Advice | 
   for (let i = 0; i < detail.turns.length; i++) {
     const turn = detail.turns[i]!;
     const prev = i > 0 ? detail.turns[i - 1]! : null;
-    const isCompacted = Boolean(prevTurnWithCtx && hasContext(prevTurnWithCtx) && hasContext(turn) && compacted(prevTurnWithCtx, turn));
+    const isCompacted = Boolean(
+      prevTurnWithCtx && hasContext(prevTurnWithCtx) && hasContext(turn) && !switchedStream(prevTurnWithCtx, turn) && compacted(prevTurnWithCtx, turn),
+    );
     if (isCompacted) compactions += 1;
 
     const inputTokens = turn.tokens?.inputTokens ?? 0;
@@ -126,7 +130,8 @@ export function inspectDataOf(detail: ConversationUsageDetail, advice: Advice | 
     const prompt = turn.tokens ? promptTokens(turn.tokens) : 0;
     const cacheHitPercent = prompt > 0 ? Math.round((cachedReadTokens / prompt) * 1000) / 10 : null;
     const weighted = turn.tokens ? weightedTokens(turn.tokens, turn.model, oneHourWriteShare) : 0;
-    const costUsd = costDeltas[i] ?? null;
+    const usdEntry = resolvedUsd[i] ?? null;
+    const costUsd = usdEntry?.amount ?? null;
 
     totalIn += inputTokens;
     totalRead += cachedReadTokens;
@@ -134,9 +139,9 @@ export function inspectDataOf(detail: ConversationUsageDetail, advice: Advice | 
     totalOut += outputTokens;
     totalWeighted += weighted;
     totalTools += turn.toolCalls ?? 0;
-    if (costUsd !== null) {
-      reportedUsdSum += costUsd;
-      sawReportedUsd = true;
+    if (usdEntry !== null) {
+      reportedUsdSum += usdEntry.amount;
+      usdSource = mergeUsdSource(usdSource, usdEntry.source);
     }
 
     for (const tool of turn.topTools) {
@@ -231,7 +236,7 @@ export function inspectDataOf(detail: ConversationUsageDetail, advice: Advice | 
   }
 
   const realSpendUsd = spendUsdOf(detail.realSpend);
-  const reportedUsd = sawReportedUsd ? reportedUsdSum : null;
+  const reportedUsd = usdSource !== null ? reportedUsdSum : null;
 
   return {
     generatedAt: now,
@@ -254,8 +259,9 @@ export function inspectDataOf(detail: ConversationUsageDetail, advice: Advice | 
       weightedTokens: totalWeighted,
       cacheHitPercent,
       reportedUsd,
+      usdSource,
       realSpendUsd,
-      realSpendSource: realSpendUsd !== null ? "gateway" : reportedUsd !== null ? "reported" : null,
+      realSpendSource: realSpendUsd !== null ? "gateway" : usdSource,
       contextUsed: lastCtx?.used ?? null,
       contextSize: lastCtx?.size ?? null,
       compactions,
@@ -277,7 +283,9 @@ export function inspectSummaryText(data: InspectViewData): string {
     data.totals.realSpendUsd !== null
       ? `${fmtUsd(data.totals.realSpendUsd)} (gateway)`
       : data.totals.reportedUsd !== null
-        ? `${fmtUsd(data.totals.reportedUsd)} reported`
+        ? data.totals.usdSource === "reported"
+          ? `${fmtUsd(data.totals.reportedUsd)} reported`
+          : `~${fmtUsd(data.totals.reportedUsd)} est. API`
         : `${fmtTokens(data.totals.weightedTokens)} price-weighted tokens`;
   const ctx =
     data.totals.contextUsed !== null && data.totals.contextSize !== null

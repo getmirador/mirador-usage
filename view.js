@@ -71,7 +71,7 @@ button.back:hover { color: var(--mirador-text); }
 .tile .note.warn { color: var(--mirador-warn); }
 .tile .note.danger { color: var(--mirador-danger); }
 
-.section { display: grid; gap: 10px; }
+.section { display: grid; gap: 10px; align-content: start; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .card { background: var(--mirador-panel); border: 1px solid var(--mirador-border); border-radius: 10px; padding: 14px 16px; min-width: 0; }
 .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
@@ -226,6 +226,8 @@ const fmtTokens = (n) => {
   return String(Math.round(n));
 };
 const fmtUsd = (n) => (n === null || n === undefined ? "—" : n >= 100 ? `$${Math.round(n).toLocaleString("en-US")}` : `$${n.toFixed(2)}`);
+const fmtApiUsd = (n, source) => (n === null || n === undefined ? "—" : `${source === "estimated" || source === "mixed" ? "~" : ""}${fmtUsd(n)}`);
+const fmtPaceRate = (rate) => (rate >= 10 ? `${Math.round(rate)}%/hr` : rate >= 0.05 ? `${rate.toFixed(1)}%/hr` : "<0.1%/hr");
 const fmtInt = (n) => Math.round(n ?? 0).toLocaleString("en-US");
 const fmtChars = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M ch` : n >= 1_000 ? `${Math.round(n / 1_000)}K ch` : `${n} ch`);
 const fmtSec = (s) => (s === null || s === undefined ? "—" : s >= 60 ? `${(s / 60).toFixed(1)}m` : `${s.toFixed(1)}s`);
@@ -280,16 +282,18 @@ function renderTiles(items) {
 
 function renderRankedList(rows, { onSelect, emptyText = "No data in this period." } = {}) {
   if (!rows || rows.length === 0) return el("div", { class: "empty" }, emptyText);
-  const maxVal = Math.max(...rows.map((r) => r.weightedTokens), 1);
+  const scaleByUsd = rows.every((r) => r.reportedUsd !== null);
+  const maxVal = Math.max(...rows.map((r) => (scaleByUsd ? r.reportedUsd : r.weightedTokens)), 1e-9);
   return el(
     "div",
     { class: "ranked" },
     rows.map((row) => {
-      const pct = Math.max(2, Math.round((row.weightedTokens / maxVal) * 100));
+      const val = scaleByUsd ? row.reportedUsd : row.weightedTokens;
+      const pct = Math.max(2, Math.round((val / maxVal) * 100));
       const attrs = onSelect
         ? { class: "ranked-row clickable", tabindex: "0", onclick: () => onSelect(row), onkeydown: (e) => e.key === "Enter" && onSelect(row) }
         : { class: "ranked-row" };
-      const primary = row.reportedUsd !== null ? fmtUsd(row.reportedUsd) : fmtTokens(row.weightedTokens);
+      const primary = row.reportedUsd !== null ? fmtApiUsd(row.reportedUsd, row.usdSource) : fmtTokens(row.weightedTokens);
       const secondary = row.reportedUsd !== null ? `${fmtTokens(row.weightedTokens)} w-tok` : `${row.sharePercent}% share`;
       return el(
         "div",
@@ -426,7 +430,7 @@ function renderPlanLimitsSection(planLimits) {
             const label = `${w.group ? `${w.group} · ` : ""}${w.window === "five-hour" ? "5-hour" : "Weekly"}`;
             const pct = Math.round(w.usedPercent);
             const lvl = w.willHitBeforeReset ? "danger" : levelClass(pct);
-            const rateTxt = w.percentPerHour !== null ? `${Math.round(w.percentPerHour)}%/hr` : "steady";
+            const rateTxt = w.percentPerHour !== null ? fmtPaceRate(w.percentPerHour) : "steady";
             const resetTxt = w.msToReset !== null ? `resets in ${fmtDuration(w.msToReset)}` : "";
             const forecastTxt = w.willHitBeforeReset
               ? `Hits 100% in ~${fmtDuration(w.msToLimit)} (${fmtDuration(Math.max(0, (w.msToReset ?? 0) - (w.msToLimit ?? 0)))} early)`
@@ -469,13 +473,28 @@ function renderPlanLimitsSection(planLimits) {
 
 function renderOverview(state) {
   const { totals } = state;
-  const primarySpend = totals.reportedUsd !== null ? fmtUsd(totals.reportedUsd) : fmtTokens(totals.weightedTokens);
-  const spendNote = totals.reportedUsd !== null ? `${fmtTokens(totals.weightedTokens)} price-weighted tokens` : "Price-weighted across all profiles";
+  const primarySpend = totals.reportedUsd !== null ? fmtApiUsd(totals.reportedUsd, totals.usdSource) : fmtTokens(totals.weightedTokens);
+  const spendLabel =
+    totals.usdSource === "reported"
+      ? `Reported spend (${state.period})`
+      : totals.usdSource === "estimated"
+        ? `Est. API value (${state.period})`
+        : totals.usdSource === "mixed"
+          ? `API value (${state.period})`
+          : `Weighted tokens (${state.period})`;
+  const spendNote =
+    totals.usdSource === "reported"
+      ? `${fmtTokens(totals.weightedTokens)} price-weighted tokens`
+      : totals.usdSource === "estimated"
+        ? `${fmtTokens(totals.weightedTokens)} w-tok · estimated at API rates`
+        : totals.usdSource === "mixed"
+          ? `${fmtTokens(totals.weightedTokens)} w-tok · reported + est. API rates`
+          : "Price-weighted across all profiles";
 
   const nodes = [];
   nodes.push(
     renderTiles([
-      { label: totals.reportedUsd !== null ? `Reported spend (${state.period})` : `Weighted tokens (${state.period})`, value: primarySpend, note: spendNote },
+      { label: spendLabel, value: primarySpend, note: spendNote },
       { label: "Activity", value: `${fmtInt(totals.turns)} turns`, note: `${fmtInt(totals.toolCalls)} tool calls · ${fmtInt(totals.conversations)} chats` },
       {
         label: "Cache hit rate",
@@ -542,7 +561,7 @@ function renderOverview(state) {
       { class: "seg small" },
       [
         ["weighted", "Weighted tokens"],
-        ...(hasUsd ? [["usd", "Reported USD"]] : []),
+        ...(hasUsd ? [["usd", totals.usdSource === "reported" ? "Reported USD" : "API USD"]] : []),
         ["turns", "Turns"],
       ].map(([key, label]) =>
         el(
@@ -675,7 +694,7 @@ function renderOverview(state) {
                     el(
                       "td",
                       { class: "r num" },
-                      el("div", { style: "font-weight:600" }, c.reportedUsd !== null ? fmtUsd(c.reportedUsd) : fmtTokens(c.weightedTokens)),
+                      el("div", { style: "font-weight:600" }, c.reportedUsd !== null ? fmtApiUsd(c.reportedUsd, c.usdSource) : fmtTokens(c.weightedTokens)),
                       c.reportedUsd !== null ? el("div", { class: "muted", style: "font-size:0.84em" }, `${fmtTokens(c.weightedTokens)} w`) : null,
                     ),
                     el("td", { class: "r num muted" }, fmtAgo(c.lastActivityAt)),
@@ -1039,13 +1058,21 @@ function renderContextChart(turns) {
 function renderConversationDrilldown(data, { inWindow = false } = {}) {
   const { totals } = data;
   const spendVal =
-    totals.realSpendUsd !== null ? fmtUsd(totals.realSpendUsd) : totals.reportedUsd !== null ? fmtUsd(totals.reportedUsd) : fmtTokens(totals.weightedTokens);
+    totals.realSpendUsd !== null
+      ? fmtUsd(totals.realSpendUsd)
+      : totals.reportedUsd !== null
+        ? fmtApiUsd(totals.reportedUsd, totals.usdSource)
+        : fmtTokens(totals.weightedTokens);
   const spendNote =
     totals.realSpendSource === "gateway"
       ? `Gateway spend · ${fmtTokens(totals.weightedTokens)} w-tok`
       : totals.realSpendSource === "reported"
         ? `Agent estimate · ${fmtTokens(totals.weightedTokens)} w-tok`
-        : "Price-weighted tokens";
+        : totals.realSpendSource === "estimated"
+          ? `Est. API value · ${fmtTokens(totals.weightedTokens)} w-tok`
+          : totals.realSpendSource === "mixed"
+            ? `Reported + est. API · ${fmtTokens(totals.weightedTokens)} w-tok`
+            : "Price-weighted tokens";
   const ctxPct = totals.contextUsed !== null && totals.contextSize ? Math.round((totals.contextUsed / totals.contextSize) * 100) : null;
 
   const nodes = [];
