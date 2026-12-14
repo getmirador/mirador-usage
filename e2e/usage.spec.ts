@@ -101,9 +101,17 @@ test("heavy context advice, /usage:usage_inspect drill-down, Compact now, and th
     await view.getByRole("button", { name: "← Back to overview" }).click();
     await expect(view.locator("h1")).toHaveText("Usage");
 
+    // Month to date counts this month's turns, and Insights asks usage_stats for the same period below
+    const monthToDate = view.getByRole("button", { name: "MTD" });
+    await monthToDate.click();
+    await expect(monthToDate).toHaveAttribute("aria-pressed", "true");
+    await expect(view.locator("body")).toContainText("Daily activity (month to date)");
+    await expect(view.locator("tbody tr.opens")).not.toHaveCount(0);
+
     // Switch to Insights tab (visual usage_stats)
     await view.getByRole("button", { name: "Insights" }).click();
     await expect(view.locator("body")).toContainText("Turns & chats", { timeout: 15_000 });
+    await expect(view.locator(".problem")).toHaveCount(0);
     await expect(view.locator("body")).toContainText("Tools health");
     await expect(view.locator("body")).toContainText("Repeated permission prompts");
     await view.getByLabel("Compare with previous period").check();
