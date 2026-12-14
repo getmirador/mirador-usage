@@ -254,7 +254,7 @@ function windowStateOf(context: PluginWindowContext, force = false): UsageWindow
 }
 
 function isPeriod(value: unknown): value is PeriodKey {
-  return PERIODS.includes(value as PeriodKey);
+  return (PERIODS as readonly unknown[]).includes(value);
 }
 
 function actInWindow(action: unknown, context: PluginWindowContext) {

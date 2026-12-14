@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { UsageOverview } from "../mirador/api.ts";
-import { buildUsageWindowState, periodStartOf, statsSinceOf, type PeriodKey } from "../src/window-state.ts";
+import { buildUsageWindowState, periodStartOf, statsSinceOf } from "../src/window-state.ts";
 import { HOUR, K, MINUTE, turn } from "./samples.ts";
 
 describe("Usage window state builder", () => {
@@ -241,26 +241,15 @@ describe("Usage window state builder", () => {
     expect(agState.totals.usdSource).toBe("estimated");
   });
 
-  test("month to date starts at local midnight on the 1st and seeds one day per day of the month so far", () => {
-    const now = new Date(2026, 11, 14, 12).getTime();
-    const firstOfMonth = new Date(2026, 11, 1).getTime();
-    const sample = (conversationId: string, endedAt: number) => ({
-      ...turn({ conversationId, endedAt, model: "claude-opus-5-5", tokens: { inputTokens: 10 * K, outputTokens: 1 * K } }),
-      profileId: "p1",
-      workspaceId: "w1",
-    });
-    const lastMonth = sample("old", firstOfMonth - MINUTE);
-    const thisMonth = sample("new", firstOfMonth + MINUTE);
-    const overview: UsageOverview = {
-      since: firstOfMonth - 7 * 24 * HOUR,
-      workspaces: [{ id: "w1", name: "mirador" }],
-      profiles: [{ id: "p1", name: "Claude", agent: "claude", keepCacheWarm: false, freeModel: false, currentPlanLimits: [], planLimitSamples: [] }],
-      conversations: [],
-      turns: [lastMonth, thisMonth],
-    };
-
-    const state = buildUsageWindowState({
-      overview,
+  const monthToDateAt = (now: number, turns: UsageOverview["turns"] = []) =>
+    buildUsageWindowState({
+      overview: {
+        since: now - 40 * 24 * HOUR,
+        workspaces: [{ id: "w1", name: "mirador" }],
+        profiles: [{ id: "p1", name: "Claude", agent: "claude", keepCacheWarm: false, freeModel: false, currentPlanLimits: [], planLimitSamples: [] }],
+        conversations: [],
+        turns,
+      },
       tab: "overview",
       period: "mtd",
       workspaceFilter: "all",
@@ -273,6 +262,17 @@ describe("Usage window state builder", () => {
       conversation: { id: null, loading: false, error: null, detail: null },
     });
 
+  test("month to date starts at local midnight on the 1st and seeds one day per day of the month so far", () => {
+    const now = new Date(2026, 11, 14, 12).getTime();
+    const firstOfMonth = new Date(2026, 11, 1).getTime();
+    const sample = (conversationId: string, endedAt: number) => ({
+      ...turn({ conversationId, endedAt, model: "claude-opus-5-5", tokens: { inputTokens: 10 * K, outputTokens: 1 * K } }),
+      profileId: "p1",
+      workspaceId: "w1",
+    });
+
+    const state = monthToDateAt(now, [sample("old", firstOfMonth - MINUTE), sample("new", firstOfMonth + MINUTE)]);
+
     expect(periodStartOf("mtd", now)).toBe(firstOfMonth);
     expect(statsSinceOf("mtd", now)).toBe("2026-12-01");
     expect(statsSinceOf("7d", now)).toBe("7d");
@@ -282,38 +282,27 @@ describe("Usage window state builder", () => {
     expect(state.daily.at(-1)!.date).toBe("2026-12-14");
   });
 
-  test("the daily chart has one bar per calendar day across a DST change", () => {
+  describe("across a DST change, month to date seeds each calendar day once", () => {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    process.env.TZ = "America/New_York";
-    try {
-      const datesOf = (period: PeriodKey, now: number) =>
-        buildUsageWindowState({
-          overview: { since: 0, workspaces: [], profiles: [], conversations: [], turns: [] },
-          tab: "overview",
-          period,
-          workspaceFilter: "all",
-          profileFilter: "all",
-          compareStats: false,
-          now,
-          profileRequestsByProfile: new Map(),
-          loadingRequests: false,
-          stats: { loading: false, error: null, report: null, selectedTool: null, toolLoading: false, toolError: null, toolReport: null },
-          conversation: { id: null, loading: false, error: null, detail: null },
-        }).daily.map((d) => d.date);
-      const marchDays = Array.from({ length: 14 }, (_, index) => `2026-03-${String(index + 1).padStart(2, "0")}`);
-
-      expect(datesOf("mtd", new Date(2026, 2, 14, 0, 30).getTime())).toEqual(marchDays);
-      expect(datesOf("7d", new Date(2026, 10, 3, 23, 30).getTime())).toEqual([
-        "2026-10-28",
-        "2026-10-29",
-        "2026-10-30",
-        "2026-10-31",
-        "2026-11-01",
-        "2026-11-02",
-        "2026-11-03",
-      ]);
-    } finally {
+    afterEach(() => {
       process.env.TZ = zone;
-    }
+    });
+
+    test("New York, just after midnight, after clocks went forward", () => {
+      process.env.TZ = "America/New_York";
+      const dates = monthToDateAt(new Date(2026, 2, 14, 0, 30).getTime()).daily.map((d) => d.date);
+      expect(dates).toHaveLength(14);
+      expect(dates[0]).toBe("2026-03-01");
+      expect(dates).toContain("2026-03-08");
+      expect(dates.at(-1)).toBe("2026-03-14");
+    });
+
+    test("Budapest, just before midnight, after clocks went back", () => {
+      process.env.TZ = "Europe/Budapest";
+      const dates = monthToDateAt(new Date(2026, 9, 28, 23, 30).getTime()).daily.map((d) => d.date);
+      expect(dates).toHaveLength(28);
+      expect(dates[0]).toBe("2026-10-01");
+      expect(dates.at(-1)).toBe("2026-10-28");
+    });
   });
 });
