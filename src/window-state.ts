@@ -3,6 +3,7 @@ import type {
   ModelRequestSample,
   OverviewTurnSample,
   PlanQuotaSample,
+  TurnUsage,
   UsageConversationSummary,
   UsageOverview,
   UsageProfileOverview,
@@ -11,7 +12,7 @@ import { findingsOf, profileAdviceOf, type Finding } from "./advice.ts";
 import { heavyContextOf } from "./heavy-context.ts";
 import type { InspectViewData } from "./inspect.ts";
 import { planPaceOf, type QuotaWindowPace } from "./plan-pace.ts";
-import { DAY, HOUR, oneHourWriteShareOf, promptTokens, weightedTokens } from "./turns.ts";
+import { DAY, HOUR, oneHourWriteShareOf, turnCostDeltas, weightedTokens } from "./turns.ts";
 
 export type WindowTab = "overview" | "insights" | "conversation";
 export type PeriodKey = "24h" | "7d" | "14d" | "30d";
@@ -175,6 +176,22 @@ const KIND_LABELS: Record<ConversationKind, string> = {
   "side-chat": "Side chats",
 };
 
+/**
+ * USD a conversation reported in the period. Mirador's reportedCost runs from the overview's start, which comes before
+ * the period's when the window fetches 7 days for a shorter period, so then sum the deltas of the period's own turns.
+ */
+function periodUsdOf(conv: UsageConversationSummary, convTurns: OverviewTurnSample[], periodSince: number): number | null {
+  const sorted = convTurns.toSorted((a, b) => a.endedAt - b.endedAt);
+  if (!sorted.some((t) => t.endedAt < periodSince && t.costSoFar)) {
+    return conv.reportedCost?.currency === "USD" ? conv.reportedCost.amount : null;
+  }
+  const deltas = turnCostDeltas(sorted);
+  return sorted.reduce<number | null>((sum, turn, i) => {
+    const delta = deltas[i] ?? null;
+    return turn.endedAt < periodSince || delta === null ? sum : (sum ?? 0) + delta;
+  }, null);
+}
+
 function cacheHitOf(input: number, read: number, write: number): number | null {
   const total = input + read + write;
   return total > 0 ? Math.round((read / total) * 1000) / 10 : null;
@@ -302,12 +319,16 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     byDayAcc.set(dKey, day);
   }
 
-  // Attribute conversation-level reported USD accurately (using Mirador's boundary-exact period cost)
+  const allTurnsByConv = Map.groupBy(overview.turns, (t) => t.conversationId);
+  const periodUsdByConv = new Map<string, number | null>(
+    filteredConversations.map((c) => [c.id, periodUsdOf(c, allTurnsByConv.get(c.id) ?? [], periodSince)]),
+  );
+
   let totalUsd = 0;
   let sawAnyUsd = false;
   for (const conv of filteredConversations) {
-    if (!conv.reportedCost || conv.reportedCost.currency !== "USD") continue;
-    const amount = conv.reportedCost.amount;
+    const amount = periodUsdByConv.get(conv.id) ?? null;
+    if (amount === null) continue;
     totalUsd += amount;
     sawAnyUsd = true;
 
@@ -444,8 +465,13 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
 
   const conversations: WindowConversationRow[] = filteredConversations
     .map((c) => {
-      const p = promptTokens(c.tokens);
-      const hit = p > 0 ? Math.round((c.tokens.cachedReadTokens / p) * 1000) / 10 : null;
+      const cTurns = turnsByConv.get(c.id) ?? [];
+      const tokensOf = (pick: (tokens: TurnUsage) => number) => cTurns.reduce((sum, t) => sum + (t.tokens ? pick(t.tokens) : 0), 0);
+      const hit = cacheHitOf(
+        tokensOf((t) => t.inputTokens),
+        tokensOf((t) => t.cachedReadTokens),
+        tokensOf((t) => t.cachedWriteTokens),
+      );
       const ctxPct = c.context && c.context.size > 0 ? Math.round((c.context.used / c.context.size) * 100) : null;
       return {
         id: c.id,
@@ -457,14 +483,14 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
         agent: c.agent,
         kind: c.kind,
         lastActivityAt: c.lastActivityAt,
-        turns: c.turns,
-        toolCalls: c.toolCalls,
+        turns: cTurns.length,
+        toolCalls: cTurns.reduce((sum, t) => sum + (t.toolCalls ?? 0), 0),
         contextUsed: c.context?.used ?? null,
         contextSize: c.context?.size ?? null,
         contextPercent: ctxPct,
         cacheHitPercent: hit,
         weightedTokens: convWeighted.get(c.id) ?? 0,
-        reportedUsd: c.reportedCost?.currency === "USD" ? c.reportedCost.amount : null,
+        reportedUsd: periodUsdByConv.get(c.id) ?? null,
         heavyFinding: heavyByConv.get(c.id)?.title ?? null,
         freeModel: c.freeModel,
       };

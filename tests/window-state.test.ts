@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { UsageOverview } from "../mirador/api.ts";
+import type { TurnSample, UsageConversationSummary, UsageOverview } from "../mirador/api.ts";
 import { buildUsageWindowState } from "../src/window-state.ts";
 import { HOUR, K, MINUTE, turn } from "./samples.ts";
 
@@ -131,5 +131,63 @@ describe("Usage window state builder", () => {
     expect(state.worthALook.map((w) => w.finding.kind)).toContain("plan-pace");
     expect(state.worthALook.map((w) => w.finding.kind)).toContain("heavy-context");
     expect(state.conversations[0]!.heavyFinding).toContain("Heavy context");
+  });
+
+  test("24h counts only the cost, turns and tool calls of the last 24 hours, though the overview covers 7 days", () => {
+    const now = Date.UTC(2026, 11, 6, 12, 0, 0);
+    const placed = (sample: TurnSample) => ({ ...sample, profileId: "p1", workspaceId: "w1" });
+    const tokens = { cachedReadTokens: 900 * K, cachedWriteTokens: 100 * K, outputTokens: 5 * K };
+    const earlier = placed(turn({ conversationId: "c1", endedAt: now - 3 * 24 * HOUR, toolCalls: 4, tokens: { inputTokens: 1_000 * K }, costSoFar: { amount: 1, currency: "USD" } }));
+    const lately = placed(turn({ conversationId: "c1", endedAt: now - HOUR, toolCalls: 2, tokens, costSoFar: { amount: 1.6, currency: "USD" } }));
+    const onlyLately = placed(turn({ conversationId: "c2", endedAt: now - 2 * HOUR, toolCalls: 1, tokens, costSoFar: { amount: 5.3, currency: "USD" } }));
+    const conversation = (id: string, lastActivityAt: number, turns: number, toolCalls: number, usd: number): UsageConversationSummary => ({
+      id,
+      title: id,
+      workspaceId: "w1",
+      workspaceName: "mirador",
+      profileId: "p1",
+      profileName: "Claude Personal",
+      agent: "claude",
+      kind: "normal",
+      lastActivityAt,
+      turns,
+      toolCalls,
+      context: null,
+      tokens: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 },
+      reportedCost: { amount: usd, currency: "USD" },
+      keepCacheWarm: false,
+      freeModel: false,
+    });
+
+    const state = buildUsageWindowState({
+      overview: {
+        since: now - 7 * 24 * HOUR,
+        workspaces: [{ id: "w1", name: "mirador" }],
+        profiles: [{ id: "p1", name: "Claude Personal", agent: "claude", keepCacheWarm: false, freeModel: false, currentPlanLimits: [], planLimitSamples: [] }],
+        // Mirador's costs run from the overview's start: c1's $1.60 since 7 days ago, and c2's $0.30 since its cost before then.
+        conversations: [conversation("c1", lately.endedAt, 2, 6, 1.6), conversation("c2", onlyLately.endedAt, 1, 1, 0.3)],
+        turns: [earlier, onlyLately, lately],
+      },
+      tab: "overview",
+      period: "24h",
+      workspaceFilter: "all",
+      profileFilter: "all",
+      compareStats: false,
+      now,
+      profileRequestsByProfile: new Map(),
+      loadingRequests: false,
+      stats: { loading: false, error: null, report: null, selectedTool: null, toolLoading: false, toolError: null, toolReport: null },
+      conversation: { id: null, loading: false, error: null, detail: null },
+    });
+
+    expect(state.totals.reportedUsd).toBeCloseTo(0.9);
+    expect(state.byProfile[0]!.reportedUsd).toBeCloseTo(0.9);
+    expect(state.daily.reduce((sum, d) => sum + d.reportedUsd, 0)).toBeCloseTo(0.9);
+    const c1 = state.conversations.find((c) => c.id === "c1")!;
+    expect(c1.reportedUsd).toBeCloseTo(0.6);
+    expect(c1.turns).toBe(1);
+    expect(c1.toolCalls).toBe(2);
+    expect(c1.cacheHitPercent).toBe(90);
+    expect(state.conversations.find((c) => c.id === "c2")!.reportedUsd).toBeCloseTo(0.3);
   });
 });
