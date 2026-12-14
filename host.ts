@@ -11,7 +11,9 @@ import { inspectDataOf, inspectSummaryText, type InspectViewData } from "./src/i
 import { DAY, oneHourWriteShareOf } from "./src/turns.ts";
 import {
   buildUsageWindowState,
-  PERIOD_MS,
+  periodStartOf,
+  PERIODS,
+  statsSinceOf,
   type PeriodKey,
   type UsageWindowState,
   type WindowTab,
@@ -52,7 +54,7 @@ const ctrl: WindowController = {
   hasOpenWindow: false,
 };
 
-function statsQueryOf(overview: UsageOverview): UsageStatsQuery {
+function statsQueryOf(overview: UsageOverview, now: number): UsageStatsQuery {
   const wsName =
     ctrl.workspaceFilter === "all"
       ? "all"
@@ -62,7 +64,7 @@ function statsQueryOf(overview: UsageOverview): UsageStatsQuery {
       ? "all"
       : (overview.profiles.find((p) => profileKey(p.id) === ctrl.profileFilter)?.name ?? "all");
   return {
-    since: ctrl.period,
+    since: statsSinceOf(ctrl.period, now),
     workspace: wsName,
     profile: profName,
     compare: ctrl.compareStats,
@@ -103,7 +105,7 @@ function ensureProfileRequests(overview: UsageOverview, context: PluginWindowCon
 }
 
 function ensureStats(overview: UsageOverview, context: PluginWindowContext, now: number, force = false) {
-  const query = statsQueryOf(overview);
+  const query = statsQueryOf(overview, now);
   const key = JSON.stringify(query);
   const cached = ctrl.statsCache.get(key);
   if (ctrl.tab === "insights" && (force || !cached || (!cached.loading && now - cached.at >= STATS_TTL_MS))) {
@@ -227,7 +229,7 @@ function ensureConversationDetail(overview: UsageOverview, context: PluginWindow
 function windowStateOf(context: PluginWindowContext, force = false): UsageWindowState {
   ctrl.hasOpenWindow = true;
   const now = Date.now();
-  const fetchSince = now - Math.max(PERIOD_MS[ctrl.period], WEEK);
+  const fetchSince = Math.min(periodStartOf(ctrl.period, now), now - WEEK);
   const overview = context.usage.overview(fetchSince);
   const loadingRequests = ensureProfileRequests(overview, context, now, force);
   const profileRequestsByProfile = new Map<string, ModelRequestSample[]>();
@@ -252,7 +254,7 @@ function windowStateOf(context: PluginWindowContext, force = false): UsageWindow
 }
 
 function isPeriod(value: unknown): value is PeriodKey {
-  return value === "24h" || value === "7d" || value === "14d" || value === "30d";
+  return (PERIODS as readonly unknown[]).includes(value);
 }
 
 function actInWindow(action: unknown, context: PluginWindowContext) {

@@ -1,6 +1,8 @@
 const mirador = window.mirador;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const AGENT_MARKS = { claude: "C", pi: "π", codex: "Cx", opencode: "O", antigravity: "Ag" };
+const PERIOD_BUTTONS = [["24h", "24h"], ["7d", "7d"], ["14d", "14d"], ["30d", "30d"], ["mtd", "MTD", "Month to date"]];
+const periodLabel = (period) => (period === "mtd" ? "month to date" : period);
 
 const style = document.createElement("style");
 style.textContent = `
@@ -475,7 +477,7 @@ function renderOverview(state) {
   const nodes = [];
   nodes.push(
     renderTiles([
-      { label: totals.reportedUsd !== null ? `Reported spend (${state.period})` : `Weighted tokens (${state.period})`, value: primarySpend, note: spendNote },
+      { label: totals.reportedUsd !== null ? `Reported spend (${periodLabel(state.period)})` : `Weighted tokens (${periodLabel(state.period)})`, value: primarySpend, note: spendNote },
       { label: "Activity", value: `${fmtInt(totals.turns)} turns`, note: `${fmtInt(totals.toolCalls)} tool calls · ${fmtInt(totals.conversations)} chats` },
       {
         label: "Cache hit rate",
@@ -536,7 +538,7 @@ function renderOverview(state) {
   const dailyHead = el(
     "div",
     { class: "section-head" },
-    el("h2", {}, `Daily activity (${state.period})`),
+    el("h2", {}, `Daily activity (${periodLabel(state.period)})`),
     el(
       "div",
       { class: "seg small" },
@@ -730,6 +732,9 @@ function renderInsights(state) {
   const r = stats.report;
   const prev = r.previousPeriod?.totals ?? null;
   const t = r.totals;
+  if (r.previousPeriod) {
+    nodes.push(el("div", { class: "muted compared-with" }, `Compared with ${r.previousPeriod.from} → ${r.previousPeriod.to}, the same length of time just before ${r.period.from}.`));
+  }
 
   nodes.push(
     renderTiles([
@@ -1357,8 +1362,8 @@ function renderWindow(state, forceRender = false) {
       el(
         "div",
         { class: "seg small" },
-        ["24h", "7d", "14d", "30d"].map((p) =>
-          el("button", { "aria-pressed": String(state.period === p), onclick: () => send({ type: "period", period: p }) }, p),
+        PERIOD_BUTTONS.map(([p, text, title]) =>
+          el("button", { "aria-pressed": String(state.period === p), title, onclick: () => send({ type: "period", period: p }) }, text),
         ),
       ),
       el("button", { onclick: () => send({ type: "refresh" }) }, "Refresh"),

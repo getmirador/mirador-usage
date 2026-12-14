@@ -14,14 +14,30 @@ import { planPaceOf, type QuotaWindowPace } from "./plan-pace.ts";
 import { DAY, HOUR, oneHourWriteShareOf, promptTokens, weightedTokens } from "./turns.ts";
 
 export type WindowTab = "overview" | "insights" | "conversation";
-export type PeriodKey = "24h" | "7d" | "14d" | "30d";
+export const PERIODS = ["24h", "7d", "14d", "30d", "mtd"] as const;
+export type PeriodKey = (typeof PERIODS)[number];
 
-export const PERIOD_MS: Record<PeriodKey, number> = {
+const PERIOD_MS: Record<Exclude<PeriodKey, "mtd">, number> = {
   "24h": 24 * HOUR,
   "7d": 7 * DAY,
   "14d": 14 * DAY,
   "30d": 30 * DAY,
 };
+
+const startOfMonth = (now: number) => {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+};
+
+/** The period's first moment: month to date starts at local midnight on the 1st. */
+export function periodStartOf(period: PeriodKey, now: number): number {
+  return period === "mtd" ? startOfMonth(now) : now - PERIOD_MS[period];
+}
+
+/** How usage_stats reads the period: relative (`7d`), or month to date as the first day's date. */
+export function statsSinceOf(period: PeriodKey, now: number): string {
+  return period === "mtd" ? localDateKey(startOfMonth(now)) : period;
+}
 
 export interface WorthALookCard {
   id: string;
@@ -185,7 +201,7 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   const profileByKey = new Map<string, UsageProfileOverview>(overview.profiles.map((p) => [profileKey(p.id), p]));
   const workspaceNameById = new Map(overview.workspaces.map((w) => [w.id, w.name]));
 
-  const periodSince = now - PERIOD_MS[period];
+  const periodSince = periodStartOf(period, now);
   const matchesFilters = (workspaceId: string, profileId: string | null) =>
     (workspaceFilter === "all" || workspaceId === workspaceFilter) && (profileFilter === "all" || profileKey(profileId) === profileFilter);
 
@@ -243,10 +259,11 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   const byKindAcc = new Map<ConversationKind, Accum>();
   const byDayAcc = new Map<string, { turns: number; toolCalls: number; weighted: number; usd: number; input: number; read: number; write: number }>();
 
-  // Pre-seed all days in the selected window (up to 30 days)
-  const dayCount = Math.max(1, Math.min(30, Math.round(PERIOD_MS[period] / DAY)));
+  // Pre-seed all days in the selected window (up to 31 days), stepping by calendar day so a DST change shifts none
+  const today = new Date(now);
+  const dayCount = period === "mtd" ? today.getDate() : Math.max(1, Math.round(PERIOD_MS[period] / DAY));
   for (let offset = dayCount - 1; offset >= 0; offset--) {
-    const key = localDateKey(now - offset * DAY);
+    const key = localDateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset).getTime());
     byDayAcc.set(key, { turns: 0, toolCalls: 0, weighted: 0, usd: 0, input: 0, read: 0, write: 0 });
   }
 
