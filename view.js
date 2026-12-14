@@ -1,6 +1,8 @@
 const mirador = window.mirador;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const AGENT_MARKS = { claude: "C", pi: "π", codex: "Cx", opencode: "O", antigravity: "Ag" };
+const PERIOD_BUTTONS = [["24h", "24h"], ["7d", "7d"], ["14d", "14d"], ["30d", "30d"], ["mtd", "MTD", "Month to date"]];
+const periodLabel = (period) => (period === "mtd" ? "month to date" : period);
 
 const style = document.createElement("style");
 style.textContent = `
@@ -474,14 +476,15 @@ function renderPlanLimitsSection(planLimits) {
 function renderOverview(state) {
   const { totals } = state;
   const primarySpend = totals.reportedUsd !== null ? fmtApiUsd(totals.reportedUsd, totals.usdSource) : fmtTokens(totals.weightedTokens);
+  const period = periodLabel(state.period);
   const spendLabel =
     totals.usdSource === "reported"
-      ? `Reported spend (${state.period})`
+      ? `Reported spend (${period})`
       : totals.usdSource === "estimated"
-        ? `Est. API value (${state.period})`
+        ? `Est. API value (${period})`
         : totals.usdSource === "mixed"
-          ? `API value (${state.period})`
-          : `Weighted tokens (${state.period})`;
+          ? `API value (${period})`
+          : `Weighted tokens (${period})`;
   const spendNote =
     totals.usdSource === "reported"
       ? `${fmtTokens(totals.weightedTokens)} price-weighted tokens`
@@ -555,7 +558,7 @@ function renderOverview(state) {
   const dailyHead = el(
     "div",
     { class: "section-head" },
-    el("h2", {}, `Daily activity (${state.period})`),
+    el("h2", {}, `Daily activity (${period})`),
     el(
       "div",
       { class: "seg small" },
@@ -1384,8 +1387,8 @@ function renderWindow(state, forceRender = false) {
       el(
         "div",
         { class: "seg small" },
-        ["24h", "7d", "14d", "30d"].map((p) =>
-          el("button", { "aria-pressed": String(state.period === p), onclick: () => send({ type: "period", period: p }) }, p),
+        PERIOD_BUTTONS.map(([p, text, title]) =>
+          el("button", { "aria-pressed": String(state.period === p), title, onclick: () => send({ type: "period", period: p }) }, text),
         ),
       ),
       el("button", { onclick: () => send({ type: "refresh" }) }, "Refresh"),

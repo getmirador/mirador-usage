@@ -15,14 +15,31 @@ import { mergeUsdSource, turnApiUsd, type UsdSource } from "./pricing.ts";
 import { DAY, HOUR, hasContext, oneHourWriteShareOf, turnCostDeltas, weightedTokens } from "./turns.ts";
 
 export type WindowTab = "overview" | "insights" | "conversation";
-export type PeriodKey = "24h" | "7d" | "14d" | "30d";
+export type PeriodKey = "24h" | "7d" | "14d" | "30d" | "mtd";
 
-export const PERIOD_MS: Record<PeriodKey, number> = {
+export const PERIODS: PeriodKey[] = ["24h", "7d", "14d", "30d", "mtd"];
+
+const PERIOD_MS: Record<Exclude<PeriodKey, "mtd">, number> = {
   "24h": 24 * HOUR,
   "7d": 7 * DAY,
   "14d": 14 * DAY,
   "30d": 30 * DAY,
 };
+
+const startOfMonth = (now: number) => {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+};
+
+/** The period's first moment: month to date starts at local midnight on the 1st. */
+export function periodStartOf(period: PeriodKey, now: number): number {
+  return period === "mtd" ? startOfMonth(now) : now - PERIOD_MS[period];
+}
+
+/** How usage_stats reads the period: relative (`7d`), or month to date as the first day's date. */
+export function statsSinceOf(period: PeriodKey, now: number): string {
+  return period === "mtd" ? localDateKey(startOfMonth(now)) : period;
+}
 
 export interface WorthALookCard {
   id: string;
@@ -192,7 +209,7 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
     if (!workspaceNameById.has(conv.workspaceId)) workspaceNameById.set(conv.workspaceId, conv.workspaceName);
   }
 
-  const periodSince = now - PERIOD_MS[period];
+  const periodSince = periodStartOf(period, now);
   const matchesFilters = (workspaceId: string, profileId: string | null) =>
     (workspaceFilter === "all" || workspaceId === workspaceFilter) && (profileFilter === "all" || profileKey(profileId) === profileFilter);
 
@@ -280,8 +297,8 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   const byKindAcc = new Map<ConversationKind, Accum>();
   const byDayAcc = new Map<string, { turns: number; toolCalls: number; weighted: number; usd: number; input: number; read: number; write: number }>();
 
-  // Pre-seed all days in the selected window (up to 30 days)
-  const dayCount = Math.max(1, Math.min(30, Math.round(PERIOD_MS[period] / DAY)));
+  // Pre-seed all days in the selected window (up to 31 days)
+  const dayCount = period === "mtd" ? new Date(now).getDate() : Math.max(1, Math.round(PERIOD_MS[period] / DAY));
   for (let offset = dayCount - 1; offset >= 0; offset--) {
     const key = localDateKey(now - offset * DAY);
     byDayAcc.set(key, { turns: 0, toolCalls: 0, weighted: 0, usd: 0, input: 0, read: 0, write: 0 });
