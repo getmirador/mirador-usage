@@ -1,6 +1,6 @@
 # Usage
 
-A [Mirador](https://github.com/sodre90/mirador) plugin for understanding where your tokens, dollars and plan limits go across every agent, workspace, model, room and conversation — and where you can spend less.
+A [Mirador](https://github.com/getmirador/mirador) plugin for understanding where your tokens, dollars and plan limits go across every agent, workspace, model, room and conversation — and where you can spend less.
 
 It combines:
 - **The Usage window** (open **Usage** from the command palette): an all-profiles dashboard with **Overview** (reported spend & weighted tokens, Worth a look advice cards, 5-hour & weekly plan-limit pace with sparklines, daily activity chart, breakdowns by profile / workspace / model / conversation kind, and top conversations) plus an **Insights** tab rendering Mirador's `usage_stats` report (tool health, failure examples, slowest calls, repeated permission prompts, response times, model speed, and period-over-period comparisons).
