@@ -116,6 +116,11 @@ test("heavy context advice, /usage:usage_inspect drill-down, Compact now, and th
     await expect(view.locator("body")).toContainText("Repeated permission prompts");
     await view.getByLabel("Compare with previous period").check();
     await expect(view.locator("body")).toContainText("Turns & chats", { timeout: 15_000 });
+    const today = new Date();
+    const previousPeriodEndsAtMidnightOnTheFirst = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01 00:00`;
+    await expect(view.locator(".compared-period")).toHaveText(
+      new RegExp(`^vs \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} – ${previousPeriodEndsAtMidnightOnTheFirst}$`),
+    );
 
     await usageWindow.close();
   });

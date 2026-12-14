@@ -721,6 +721,7 @@ function deltaLabel(cur, prev, suffix = "") {
 
 function renderInsights(state) {
   const { stats } = state;
+  const comparedPeriod = state.compareStats ? stats.report?.previousPeriod : null;
   const nodes = [];
   nodes.push(
     el(
@@ -728,14 +729,19 @@ function renderInsights(state) {
       { class: "topbar" },
       el("div", { class: "muted" }, "Operational stats from Mirador's usage_stats engine: tool health, errors, permissions, latency and model speed."),
       el(
-        "label",
-        { style: "display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:0.92em" },
-        el("input", {
-          type: "checkbox",
-          checked: state.compareStats || undefined,
-          onchange: (e) => send({ type: "compare", compare: Boolean(e.target.checked) }),
-        }),
-        "Compare with previous period",
+        "div",
+        { class: "topbar-right", style: "font-size:0.92em" },
+        el(
+          "label",
+          { style: "display:inline-flex;align-items:center;gap:6px;cursor:pointer" },
+          el("input", {
+            type: "checkbox",
+            checked: state.compareStats || undefined,
+            onchange: (e) => send({ type: "compare", compare: Boolean(e.target.checked) }),
+          }),
+          "Compare with previous period",
+        ),
+        comparedPeriod && el("span", { class: "muted compared-period" }, `vs ${comparedPeriod.from} – ${comparedPeriod.to}`),
       ),
     ),
   );
