@@ -15,9 +15,8 @@ import { mergeUsdSource, turnApiUsd, type UsdSource } from "./pricing.ts";
 import { DAY, HOUR, hasContext, oneHourWriteShareOf, turnCostDeltas, weightedTokens } from "./turns.ts";
 
 export type WindowTab = "overview" | "insights" | "conversation";
-export type PeriodKey = "24h" | "7d" | "14d" | "30d" | "mtd";
-
-export const PERIODS: PeriodKey[] = ["24h", "7d", "14d", "30d", "mtd"];
+export const PERIODS = ["24h", "7d", "14d", "30d", "mtd"] as const;
+export type PeriodKey = (typeof PERIODS)[number];
 
 const PERIOD_MS: Record<Exclude<PeriodKey, "mtd">, number> = {
   "24h": 24 * HOUR,
@@ -183,6 +182,15 @@ function localDateKey(ms: number): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Steps by calendar day, not by 24 hours, so a DST change neither skips nor repeats a date. */
+function calendarDaysOf(period: PeriodKey, now: number): string[] {
+  const today = new Date(now);
+  const dayCount = period === "mtd" ? today.getDate() : Math.max(1, Math.round(PERIOD_MS[period] / DAY));
+  return Array.from({ length: dayCount }, (_, index) =>
+    localDateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (dayCount - 1 - index)).getTime()),
+  );
+}
+
 function shortDayLabel(dateKey: string): string {
   const [, m, d] = dateKey.split("-");
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -297,10 +305,7 @@ export function buildUsageWindowState(input: WindowBuildInput): UsageWindowState
   const byKindAcc = new Map<ConversationKind, Accum>();
   const byDayAcc = new Map<string, { turns: number; toolCalls: number; weighted: number; usd: number; input: number; read: number; write: number }>();
 
-  // Pre-seed all days in the selected window (up to 31 days)
-  const dayCount = period === "mtd" ? new Date(now).getDate() : Math.max(1, Math.round(PERIOD_MS[period] / DAY));
-  for (let offset = dayCount - 1; offset >= 0; offset--) {
-    const key = localDateKey(now - offset * DAY);
+  for (const key of calendarDaysOf(period, now)) {
     byDayAcc.set(key, { turns: 0, toolCalls: 0, weighted: 0, usd: 0, input: 0, read: 0, write: 0 });
   }
 

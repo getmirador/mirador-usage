@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { UsageOverview } from "../mirador/api.ts";
-import { buildUsageWindowState, periodStartOf, statsSinceOf } from "../src/window-state.ts";
+import { buildUsageWindowState, periodStartOf, statsSinceOf, type PeriodKey } from "../src/window-state.ts";
 import { HOUR, K, MINUTE, turn } from "./samples.ts";
 
 describe("Usage window state builder", () => {
@@ -280,5 +280,40 @@ describe("Usage window state builder", () => {
     expect(state.daily.map((d) => d.date)).toHaveLength(14);
     expect(state.daily[0]).toMatchObject({ date: "2026-12-01", turns: 1 });
     expect(state.daily.at(-1)!.date).toBe("2026-12-14");
+  });
+
+  test("the daily chart has one bar per calendar day across a DST change", () => {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    process.env.TZ = "America/New_York";
+    try {
+      const datesOf = (period: PeriodKey, now: number) =>
+        buildUsageWindowState({
+          overview: { since: 0, workspaces: [], profiles: [], conversations: [], turns: [] },
+          tab: "overview",
+          period,
+          workspaceFilter: "all",
+          profileFilter: "all",
+          compareStats: false,
+          now,
+          profileRequestsByProfile: new Map(),
+          loadingRequests: false,
+          stats: { loading: false, error: null, report: null, selectedTool: null, toolLoading: false, toolError: null, toolReport: null },
+          conversation: { id: null, loading: false, error: null, detail: null },
+        }).daily.map((d) => d.date);
+      const marchDays = Array.from({ length: 14 }, (_, index) => `2026-03-${String(index + 1).padStart(2, "0")}`);
+
+      expect(datesOf("mtd", new Date(2026, 2, 14, 0, 30).getTime())).toEqual(marchDays);
+      expect(datesOf("7d", new Date(2026, 10, 3, 23, 30).getTime())).toEqual([
+        "2026-10-28",
+        "2026-10-29",
+        "2026-10-30",
+        "2026-10-31",
+        "2026-11-01",
+        "2026-11-02",
+        "2026-11-03",
+      ]);
+    } finally {
+      process.env.TZ = zone;
+    }
   });
 });
