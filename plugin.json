@@ -2,7 +2,7 @@
   "name": "usage",
   "title": "Usage",
   "icon": "icon.svg",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": 29,
   "tagline": "Usage dashboard, plan-limit pace, conversation breakdown, and token-saving advice across every agent.",
   "description": "See where your tokens, dollars and plan limits go across every profile, workspace, model, room and conversation. Includes a Usage window with Worth a look advice and visual usage_stats insights, per-conversation context and tool-bloat inspection (/usage:usage_inspect), and calibrated context-meter hints with Compact now.",
